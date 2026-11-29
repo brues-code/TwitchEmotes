@@ -101,16 +101,18 @@ local function UpdateFontString(fontstring, size)
     end
 end
 
--- Walk a frame's regions straight off GetRegions()'s return values. A chat
--- frame replaces its line FontStrings without changing the region count, so a
--- kept list goes stale; the tail call walks the live set without packing it
--- into a table.
-local function UpdateRegions(size, region, ...)
-    if not region then return end
-    if region:GetObjectType() == "FontString" then
-        UpdateFontString(region, size)
+-- Walk a frame's live regions. A chat frame replaces its line FontStrings
+-- without changing the region count, so a kept list goes stale. Lua 5.0 packs
+-- a vararg function's extras into a fresh `arg` table on every call, so no
+-- vararg Lua helper may sit on this path; select() is C and only slices the
+-- stack, so indexing the regions through it allocates nothing.
+local function UpdateRegions(frame, size)
+    for i = 1, frame:GetNumRegions() do
+        local region = select(i, frame:GetRegions())
+        if region:GetObjectType() == "FontString" then
+            UpdateFontString(region, size)
+        end
     end
-    return UpdateRegions(size, ...)
 end
 
 local anim = CreateFrame("Frame")
@@ -123,7 +125,7 @@ anim:SetScript("OnUpdate", function(self, elapsed)
     for i = 1, (NUM_CHAT_WINDOWS or 10) do
         local cf = _G["ChatFrame" .. i]
         if cf and cf:IsShown() then
-            UpdateRegions(28, cf:GetRegions())
+            UpdateRegions(cf, 28)
         end
     end
 
@@ -167,6 +169,6 @@ anim:SetScript("OnUpdate", function(self, elapsed)
     if sw and sw:IsShown() then
         if sw.topSentTex and sw.topSentTex.animdata then CropToCurrentFrame(sw.topSentTex, sw.topSentTex.animdata) end
         if sw.topSeenTex and sw.topSeenTex.animdata then CropToCurrentFrame(sw.topSeenTex, sw.topSeenTex.animdata) end
-        UpdateRegions(16, sw:GetRegions())
+        UpdateRegions(sw, 16)
     end
 end)
