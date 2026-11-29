@@ -101,24 +101,16 @@ local function UpdateFontString(fontstring, size)
     end
 end
 
--- Regions are never destroyed, so an unchanged count means an unchanged set.
--- The FontString list is rebuilt only when a frame gains regions (a chat frame
--- resized to show more lines), not every tick.
-local fontStringLists = {}  -- frame -> { numRegions = n, fontstrings... }
-
-local function GetFontStrings(frame)
-    local n = frame:GetNumRegions()
-    local list = fontStringLists[frame]
-    if not list or list.numRegions ~= n then
-        list = { numRegions = n }
-        for _, region in ipairs({ frame:GetRegions() }) do
-            if region:GetObjectType() == "FontString" then
-                table.insert(list, region)
-            end
-        end
-        fontStringLists[frame] = list
+-- Walk a frame's regions straight off GetRegions()'s return values. A chat
+-- frame replaces its line FontStrings without changing the region count, so a
+-- kept list goes stale; the tail call walks the live set without packing it
+-- into a table.
+local function UpdateRegions(size, region, ...)
+    if not region then return end
+    if region:GetObjectType() == "FontString" then
+        UpdateFontString(region, size)
     end
-    return list
+    return UpdateRegions(size, ...)
 end
 
 local anim = CreateFrame("Frame")
@@ -131,9 +123,7 @@ anim:SetScript("OnUpdate", function(self, elapsed)
     for i = 1, (NUM_CHAT_WINDOWS or 10) do
         local cf = _G["ChatFrame" .. i]
         if cf and cf:IsShown() then
-            for _, fs in ipairs(GetFontStrings(cf)) do
-                UpdateFontString(fs, 28)
-            end
+            UpdateRegions(28, cf:GetRegions())
         end
     end
 
@@ -177,8 +167,6 @@ anim:SetScript("OnUpdate", function(self, elapsed)
     if sw and sw:IsShown() then
         if sw.topSentTex and sw.topSentTex.animdata then CropToCurrentFrame(sw.topSentTex, sw.topSentTex.animdata) end
         if sw.topSeenTex and sw.topSeenTex.animdata then CropToCurrentFrame(sw.topSeenTex, sw.topSeenTex.animdata) end
-        for _, fs in ipairs(GetFontStrings(sw)) do
-            UpdateFontString(fs, 16)
-        end
+        UpdateRegions(16, sw:GetRegions())
     end
 end)
