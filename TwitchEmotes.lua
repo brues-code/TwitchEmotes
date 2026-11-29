@@ -736,7 +736,10 @@ end
 -- parent (so scale matches pfUI's scaled child when present), and HookScript
 -- OnShow so pooled bubbles re-sync when the engine (or pfUI) recycles them. The
 -- scan is deferred (see the event handler) so pfUI's per-bubble setup already
--- ran and our OnShow hook lands after pfUI's.
+-- ran and our OnShow hook lands after pfUI's. Each overlay is also listed in
+-- TwitchEmotes_bubbleOverlays for the animator, which walks it every tick.
+TwitchEmotes_bubbleOverlays = {}
+
 function EmoticonBubbles:ScanBubbles()
     for _, bubble in ipairs(C_ChatBubbles.GetAllChatBubbles()) do
         if bubble.tweEngineFS == nil then
@@ -755,6 +758,7 @@ function EmoticonBubbles:ScanBubbles()
                 overlay:SetFont(font, size, flags)
                 overlay:SetPoint("CENTER", fs, "CENTER", 0, 0)
                 bubble.tweOverlay = overlay
+                table.insert(TwitchEmotes_bubbleOverlays, overlay)
                 bubble:HookScript("OnShow", applyBubbleEmotes)
             end
         end

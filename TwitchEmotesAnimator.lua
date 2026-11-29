@@ -43,32 +43,82 @@ end
 
 -- The crop bounds are texel offsets, so emit them as integers rather than
 -- letting a float from the frame maths stringify into the payload.
-local function BuildFrameString(imagepath, animdata, framenum, w, h)
+local function BuildFrameString(imagepath, animdata, framenum, size)
     local left, right, top, bottom = GetFrameRect(animdata, framenum)
-    return ("|T%s:%d:%d:0:0:%d:%d:%d:%d:%d:%d|t"):format(imagepath, w, h,
+    return ("|T%s:%d:%d:0:0:%d:%d:%d:%d:%d:%d|t"):format(imagepath, size, size,
                          animdata.imageWidth, animdata.imageHeight,
                          left, right, top, bottom)
 end
 
--- escape the pattern-magic chars that can appear in an emote escape (paths use
--- '+' and '-'); '.' is left as-is to match the retail animator.
-local function escpattern(s)
-    return (s:gsub("%+", "%%+"):gsub("%-", "%%-"))
+-- Every frame's escape string is built once and kept, so steady-state
+-- animation formats nothing. The set is bounded: sizes x sheets x frames.
+-- Kept strings also make the engine's GetText() result and the gsub captures
+-- below hit Lua's string table instead of allocating.
+local frameStrings = {}  -- size -> animdata -> framenum -> escape string
+
+local function GetFrameString(imagepath, animdata, size)
+    local bySheet = frameStrings[size]
+    if not bySheet then
+        bySheet = {}
+        frameStrings[size] = bySheet
+    end
+    local byFrame = bySheet[animdata]
+    if not byFrame then
+        byFrame = {}
+        bySheet[animdata] = byFrame
+    end
+    local framenum = GetCurrentFrameNum(animdata)
+    local str = byFrame[framenum]
+    if not str then
+        str = BuildFrameString(imagepath, animdata, framenum, size)
+        byFrame[framenum] = str
+    end
+    return str
+end
+
+local EMOTE_PREFIX = "|TInterface\\AddOns\\TwitchEmotes\\Emotes"
+local EMOTE_PATTERN = "(|T(Interface\\AddOns\\TwitchEmotes\\Emotes[^:|]-%.tga)[^|]*|t)"
+
+-- One gsub pass per line with a file-scope replacer, so no closure is made
+-- per call. ClassicAPI's gsub deletes a match whose replacer returns nil, so
+-- a static emote returns its own escape to stay in the text.
+local replaceSize
+local function ReplaceEmote(escape, imagepath)
+    local animdata = TwitchEmotes_animation_metadata[imagepath]
+    if not animdata then return escape end
+    return GetFrameString(imagepath, animdata, replaceSize)
 end
 
 -- Rewrite every animated emote escape in the fontstring to its current frame.
-local function UpdateFontString(fontstring, w, h)
+local function UpdateFontString(fontstring, size)
     local txt = fontstring:GetText()
-    if txt == nil then return end
-    for emoteStr in txt:gmatch("(|TInterface\\AddOns\\TwitchEmotes\\Emotes.-|t)") do
-        local imagepath = emoteStr:match("|T(Interface\\AddOns\\TwitchEmotes\\Emotes.-%.tga).-|t")
-        local animdata = imagepath and TwitchEmotes_animation_metadata[imagepath]
-        if animdata then
-            local framenum = GetCurrentFrameNum(animdata)
-            txt = txt:gsub(escpattern(emoteStr), BuildFrameString(imagepath, animdata, framenum, w, h))
-            fontstring:SetText(txt)
-        end
+    if not txt or not txt:find(EMOTE_PREFIX, 1, true) then return end
+    replaceSize = size
+    local newTxt = txt:gsub(EMOTE_PATTERN, ReplaceEmote)
+    -- Strings are interned, so this is a pointer compare: no frame moved on.
+    if newTxt ~= txt then
+        fontstring:SetText(newTxt)
     end
+end
+
+-- Regions are never destroyed, so an unchanged count means an unchanged set.
+-- The FontString list is rebuilt only when a frame gains regions (a chat frame
+-- resized to show more lines), not every tick.
+local fontStringLists = {}  -- frame -> { numRegions = n, fontstrings... }
+
+local function GetFontStrings(frame)
+    local n = frame:GetNumRegions()
+    local list = fontStringLists[frame]
+    if not list or list.numRegions ~= n then
+        list = { numRegions = n }
+        for _, region in ipairs({ frame:GetRegions() }) do
+            if region:GetObjectType() == "FontString" then
+                table.insert(list, region)
+            end
+        end
+        fontStringLists[frame] = list
+    end
+    return list
 end
 
 local anim = CreateFrame("Frame")
@@ -81,11 +131,8 @@ anim:SetScript("OnUpdate", function(self, elapsed)
     for i = 1, (NUM_CHAT_WINDOWS or 10) do
         local cf = _G["ChatFrame" .. i]
         if cf and cf:IsShown() then
-            for j = 1, cf:GetNumRegions() do
-                local region = select(j, cf:GetRegions())
-                if region and region:GetObjectType() == "FontString" then
-                    UpdateFontString(region, 28, 28)
-                end
+            for _, fs in ipairs(GetFontStrings(cf)) do
+                UpdateFontString(fs, 28)
             end
         end
     end
@@ -109,19 +156,18 @@ anim:SetScript("OnUpdate", function(self, elapsed)
                 local btn = _G["DropDownList" .. level .. "Button" .. i]
                 if btn and btn:IsShown() then
                     local fs = btn:GetFontString()
-                    if fs then UpdateFontString(fs, 28, 28) end
+                    if fs then UpdateFontString(fs, 28) end
                 end
             end
         end
     end
 
-    -- Chat bubbles: our own overlay FontString carries the emote text.
-    if C_ChatBubbles then
-        for _, bubble in ipairs(C_ChatBubbles.GetAllChatBubbles()) do
-            local ov = bubble.tweOverlay
-            if ov and ov:IsShown() then
-                UpdateFontString(ov, 28, 28)
-            end
+    -- Chat bubbles: our own overlay FontString carries the emote text. The
+    -- overlays are listed once at creation; GetAllChatBubbles() would build a
+    -- new table every tick.
+    for _, ov in ipairs(TwitchEmotes_bubbleOverlays) do
+        if ov:IsVisible() then
+            UpdateFontString(ov, 28)
         end
     end
 
@@ -131,11 +177,8 @@ anim:SetScript("OnUpdate", function(self, elapsed)
     if sw and sw:IsShown() then
         if sw.topSentTex and sw.topSentTex.animdata then CropToCurrentFrame(sw.topSentTex, sw.topSentTex.animdata) end
         if sw.topSeenTex and sw.topSeenTex.animdata then CropToCurrentFrame(sw.topSeenTex, sw.topSeenTex.animdata) end
-        for j = 1, sw:GetNumRegions() do
-            local region = select(j, sw:GetRegions())
-            if region and region:GetObjectType() == "FontString" then
-                UpdateFontString(region, 16, 16)
-            end
+        for _, fs in ipairs(GetFontStrings(sw)) do
+            UpdateFontString(fs, 16)
         end
     end
 end)
